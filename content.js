@@ -1,0 +1,634 @@
+(() => {
+  'use strict';
+  if (window.__ltContent) return;
+  window.__ltContent = true;
+
+  const LANG = 'en';
+  const { tokenize, align, buildWords } = globalThis.LT;
+
+  const el = (tag, props = {}, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v);
+    }
+    e.append(...kids);
+    return e;
+  };
+  const fmt = (t) => {
+    t = Math.max(0, Math.floor(t));
+    return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
+  };
+  const video = () => document.querySelector('video.html5-main-video') || document.querySelector('video');
+  const html = document.documentElement;
+
+  const store = {
+    get: (k) => chrome.storage.local.get(k).then((r) => r[k]),
+    set: (k, v) => chrome.storage.local.set({ [k]: v }),
+    remove: (k) => chrome.storage.local.remove(k),
+    all: () => chrome.storage.local.get(null),
+  };
+
+  let videoId = null;
+  let data = { segments: [] };
+  let words = [];
+  let precise = false;
+  let capState = 'idle';
+  let capKind = '';
+  let open = false;
+  let timer = null;
+  let ui = null;
+  const S = { mode: 'listen', segStart: null, maxT: 0, nextIdx: null, stopAt: null, cur: null, review: null, showDiff: true };
+
+  const resetSeg = () => Object.assign(S, { mode: 'listen', segStart: null, maxT: 0, nextIdx: null, stopAt: null, cur: null, review: null });
+  const idxAt = (t) => {
+    let i = 0;
+    while (i < words.length && words[i].t < t) i++;
+    return i;
+  };
+  const CHUNK = 7;
+  function capFor(start) {
+    const key = start + ':' + words.length;
+    if (S.capKey === key) return S.capAt;
+    let cap = start + CHUNK;
+    let best = null;
+    for (let k = Math.max(1, idxAt(start + CHUNK - 2)); k < words.length && words[k].t <= start + CHUNK + 1.5; k++) {
+      const score = words[k].t - words[k - 1].t - 0.2 * Math.abs(words[k].t - cap);
+      if (!best || score > best.score) best = { score, k };
+    }
+    if (best) cap = Math.max(words[best.k - 1].t + 0.2, words[best.k].t - 0.1);
+    S.capKey = key;
+    S.capAt = cap;
+    return cap;
+  }
+  const setBlind = (on) => html.classList.toggle('lt-blind', on);
+  const save = () => {
+    if (!videoId) return;
+    data.title = document.title.replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, '');
+    data.updated = Date.now();
+    store.set('lt:' + videoId, data).catch(() => {});
+  };
+
+  // ---------- captions ----------
+  function requestCaptions() {
+    capState = 'loading';
+    words = [];
+    window.postMessage({ source: 'lt-content', cmd: 'captions', videoId, lang: LANG }, location.origin);
+    renderStatus();
+  }
+  window.addEventListener('message', (e) => {
+    if (e.source !== window || !e.data || e.data.source !== 'lt-inject' || e.data.videoId !== videoId) return;
+    if (e.data.type === 'captions') {
+      const built = buildWords(e.data.events);
+      words = built.words;
+      precise = built.precise;
+      capKind = e.data.kind;
+      capState = words.length ? 'ready' : 'none';
+      S.nextIdx = null;
+    } else if (e.data.type === 'none') {
+      capState = 'none';
+    }
+    if (open) renderStatus();
+  });
+
+  // ---------- playback ----------
+  const togglePlay = () => {
+    const v = video();
+    if (!v) return;
+    if (S.mode === 'check' && v.paused) return playCheck();
+    if (S.mode === 'listen' && v.paused && S.segStart != null && v.currentTime >= capFor(S.segStart) - 0.05) {
+      v.currentTime = S.segStart;
+    }
+    v.paused ? v.play() : v.pause();
+  };
+  const nudge = (d) => {
+    const v = video();
+    if (v) v.currentTime = Math.max(0, v.currentTime + d);
+  };
+  const replaySeg = () => {
+    const v = video();
+    if (!v) return;
+    if (S.mode === 'check') return playCheck();
+    if (S.segStart == null) return;
+    v.currentTime = S.segStart;
+    v.play();
+  };
+
+  function tick() {
+    const v = video();
+    if (!v || !ui) return;
+    const t = v.currentTime;
+    if (S.stopAt != null && t >= S.stopAt) {
+      v.pause();
+      S.stopAt = null;
+    }
+    if (S.mode === 'listen') {
+      const empty = !ui.input.value.trim();
+      if (S.segStart == null || (empty && (t < S.segStart - 5 || t > S.maxT + 1.5))) {
+        S.segStart = t;
+        S.maxT = t;
+        S.nextIdx = null;
+      } else if (t > S.maxT) {
+        S.maxT = t;
+      }
+      const cap = capFor(S.segStart);
+      if (t >= cap) {
+        if (!v.paused) v.pause();
+        if (t > cap + 0.15) v.currentTime = cap;
+        S.maxT = cap;
+      }
+      ui.segLabel.textContent =
+        'Chunk ' + fmt(S.segStart) + ' → ' + fmt(Math.max(S.maxT, S.segStart)) + (S.maxT >= cap ? ' · end of chunk' : '');
+    } else if (S.mode === 'review') {
+      const segs = data.segments;
+      const j = segs.findIndex((s) => t >= s.start - 0.05 && t < s.end);
+      if (j >= 0) {
+        S.review.i = j;
+      } else if (t >= segs[S.review.i].end) {
+        const next = segs.findIndex((s) => s.start > t);
+        if (next < 0) {
+          v.pause();
+          stopReview();
+          return;
+        }
+        S.review.i = next;
+        v.currentTime = segs[next].start;
+      }
+      markActive(S.review.i);
+    }
+    ui.playBtn.textContent = v.paused ? '▶' : '⏸';
+    const last = data.segments[data.segments.length - 1];
+    const far = S.mode === 'listen' && last && !ui.input.value.trim() && Math.abs(t - last.end) > 3;
+    ui.resume.hidden = !far;
+    if (far) ui.resume.textContent = 'Continue from ' + fmt(last.end);
+  }
+
+  // ---------- check / accept ----------
+  function check() {
+    const typed = ui.input.value.trim();
+    const v = video();
+    if (!typed || !v) return;
+    if (capState === 'loading') return flash('Captions are still loading');
+    v.pause();
+    const tEnd = Math.max(S.maxT, S.segStart);
+    const A = tokenize(typed);
+    const cur = { typed, A, s: 0, e: 0, tStart: S.segStart, tEnd };
+    if (words.length) {
+      const tol = precise ? 0.6 : 1.5;
+      const extra = tEnd >= capFor(S.segStart) - 0.05 ? 0 : precise ? 3 : 5;
+      const sBase = S.nextIdx ?? idxAt(S.segStart - 0.1);
+      const sLo = S.nextIdx ?? idxAt(S.segStart - tol);
+      const sHi = S.nextIdx ?? idxAt(S.segStart + tol);
+      const eBase = idxAt(tEnd);
+      const eLo = idxAt(tEnd - tol);
+      const eHi = Math.min(words.length, eBase + extra);
+      let best = null;
+      for (let s = sLo; s <= sHi; s++) {
+        for (let e = Math.max(s, eLo); e <= eHi; e++) {
+          const c = align(A, words.slice(s, e)).cost + 0.01 * Math.abs(e - eBase) + 0.01 * Math.abs(s - sBase);
+          if (!best || c < best.c) best = { c, s, e };
+        }
+      }
+      cur.s = best ? best.s : sBase;
+      cur.e = best ? best.e : sBase;
+    }
+    S.cur = cur;
+    S.mode = 'check';
+    setBlind(false);
+    renderMode();
+    playCheck();
+  }
+
+  function checkRange() {
+    const c = S.cur;
+    const ref = words.slice(c.s, c.e);
+    if (!ref.length) return { ref, from: c.tStart, to: c.tEnd + 0.3 };
+    const from = Math.max(0, ref[0].t - 0.15);
+    const tail = Math.max(c.tEnd + 0.3, ref[ref.length - 1].t + 1.5);
+    const to = c.e < words.length ? Math.min(words[c.e].t, tail) : tail;
+    return { ref, from, to };
+  }
+
+  function playCheck() {
+    const v = video();
+    const { from, to } = checkRange();
+    v.currentTime = from;
+    S.stopAt = to;
+    v.play();
+  }
+
+  function adjust(which, d) {
+    const c = S.cur;
+    if (!c || !words.length) return;
+    if (which === 's') c.s = Math.max(0, Math.min(c.e, c.s + d));
+    else c.e = Math.max(c.s, Math.min(words.length, c.e + d));
+    renderMode();
+  }
+
+  function accept() {
+    const c = S.cur;
+    const v = video();
+    const { ref, from, to } = checkRange();
+    const seg = {
+      start: ref.length ? ref[0].t : from,
+      end: to,
+      typed: c.typed,
+      ref: ref.length ? ref.map((w) => w.raw).join(' ') : c.typed,
+      at: Date.now(),
+    };
+    data.segments.push(seg);
+    data.segments.sort((a, b) => a.start - b.start);
+    save();
+    Object.assign(S, { mode: 'listen', cur: null, stopAt: null, segStart: to, maxT: to, nextIdx: words.length ? c.e : null });
+    ui.input.value = '';
+    setBlind(true);
+    renderMode();
+    renderList();
+    v.pause();
+    v.currentTime = to;
+  }
+
+  function backToEdit() {
+    S.mode = 'listen';
+    S.cur = null;
+    S.stopAt = null;
+    setBlind(true);
+    video()?.pause();
+    renderMode();
+  }
+
+  // ---------- review ----------
+  function startReview(i = 0) {
+    const v = video();
+    if (!data.segments.length || !v) return;
+    S.mode = 'review';
+    S.cur = null;
+    S.stopAt = null;
+    S.review = { i };
+    setBlind(true);
+    renderMode();
+    v.currentTime = data.segments[i].start;
+    v.play();
+  }
+  function stopReview() {
+    resetSeg();
+    const last = data.segments[data.segments.length - 1];
+    const v = video();
+    if (last && v) {
+      v.pause();
+      v.currentTime = last.end;
+      Object.assign(S, { segStart: last.end, maxT: last.end });
+    }
+    markActive(-1);
+    renderMode();
+  }
+  function markActive(i) {
+    [...ui.list.children].forEach((line, k) => {
+      const on = k === i;
+      if (on && !line.classList.contains('lt-active')) line.scrollIntoView({ block: 'nearest' });
+      line.classList.toggle('lt-active', on);
+    });
+  }
+
+  // ---------- render ----------
+  function diffNode(A, B) {
+    const { ops, score } = align(A, B);
+    const box = el('span', { class: 'lt-diff' });
+    for (const o of ops) {
+      const struck = o.t === 'del' || o.t === 'sub' || o.t === 'typo';
+      if (o.t === 'eq' && o.ref) box.append(o.ref + ' ');
+      if (struck && o.typed) box.append(el('s', { text: o.typed }), ' ');
+      if ((o.t === 'ins' || o.t === 'sub') && o.ref) box.append(el('mark', { text: o.ref }), ' ');
+      if (o.t === 'typo' && o.ref) box.append(el('mark', { class: 'lt-typo', text: o.ref }), ' ');
+    }
+    return { box, score };
+  }
+
+  function renderStatus() {
+    if (!ui) return;
+    const txt = {
+      idle: '',
+      loading: 'Loading captions…',
+      ready: capKind === 'asr' ? 'Auto-generated captions' : 'Author captions',
+      none: 'No English captions: your text is saved as typed',
+    }[capState];
+    ui.status.textContent = txt;
+  }
+
+  function renderMode() {
+    if (!ui) return;
+    const m = S.mode;
+    ui.root.dataset.mode = m;
+    ui.input.readOnly = m !== 'listen';
+    ui.checkBox.replaceChildren();
+    if (m === 'check') {
+      const c = S.cur;
+      const ref = words.slice(c.s, c.e);
+      if (ref.length) {
+        const { box, score } = diffNode(c.A, ref);
+        const btn = (label, which, d, title) =>
+          el('button', { class: 'lt-mini', text: label, title, onclick: () => adjust(which, d) });
+        ui.checkBox.append(
+          box,
+          el(
+            'div',
+            { class: 'lt-adjust' },
+            el('span', { text: 'Start' }),
+            btn('−', 's', 1, 'Remove the first word'),
+            btn('+', 's', -1, 'Add a word before'),
+            el('span', { class: 'lt-score', text: Math.round(score * 100) + '%' }),
+            el('span', { text: 'End' }),
+            btn('−', 'e', -1, 'Remove the last word'),
+            btn('+', 'e', 1, 'Add a word after')
+          )
+        );
+      } else {
+        ui.checkBox.append(el('span', { class: 'lt-diff', text: c.typed }));
+      }
+    }
+    ui.mainBtn.textContent = m === 'check' ? 'Save' : m === 'review' ? 'Stop review' : 'Check';
+    ui.hint.textContent =
+      m === 'check'
+        ? 'Enter saves · Esc back to editing · Tab replays the chunk'
+        : m === 'review'
+          ? 'Esc stops the review'
+          : 'Enter checks · Tab play/pause · Shift+Tab replays the chunk · Ctrl+J / Ctrl+L ∓2 s';
+    ui.reviewBtn.textContent = m === 'review' ? '■ Stop' : '▶ Review';
+    ui.input.focus();
+  }
+
+  function renderList() {
+    if (!ui) return;
+    ui.list.replaceChildren();
+    let sum = 0;
+    data.segments.forEach((seg, i) => {
+      const d = diffNode(tokenize(seg.typed), tokenize(seg.ref));
+      sum += d.score;
+      const pct = Math.round(d.score * 100);
+      const perfect = pct === 100;
+      let body;
+      if (S.showDiff) {
+        body = d.box;
+      } else {
+        body = el('span', { class: 'lt-text', contenteditable: 'plaintext-only', spellcheck: 'false', text: seg.ref });
+        body.addEventListener('blur', () => {
+          const txt = body.textContent.trim();
+          if (txt && txt !== seg.ref) {
+            seg.ref = txt;
+            save();
+          }
+        });
+      }
+      ui.list.append(
+        el(
+          'div',
+          { class: 'lt-line' },
+          el(
+            'span',
+            { class: 'lt-when' },
+            el('button', { class: 'lt-time', text: fmt(seg.start), title: 'Review from here', onclick: () => startReview(i) }),
+            ...(perfect ? [el('span', { text: '🎉' })] : [])
+          ),
+          body,
+          el('span', { class: 'lt-pct' + (perfect ? ' lt-perfect' : ''), text: pct + '%' }),
+          el('button', {
+            class: 'lt-del',
+            text: '×',
+            title: 'Delete line',
+            onclick: () => {
+              data.segments.splice(i, 1);
+              save();
+              if (S.mode === 'review') stopReview();
+              renderList();
+            },
+          })
+        )
+      );
+    });
+    const n = data.segments.length;
+    ui.count.textContent = n ? n + (n === 1 ? ' line' : ' lines') + ' · ' + Math.round((sum / n) * 100) + '% accuracy' : 'Your corrected text will appear here';
+    ui.list.scrollTop = ui.list.scrollHeight;
+  }
+
+  async function renderOthers() {
+    const all = await store.all().catch(() => ({}));
+    const rows = Object.entries(all)
+      .filter(([k, v]) => k.startsWith('lt:') && k !== 'lt:' + videoId && v.segments?.length)
+      .sort((a, b) => (b[1].updated || 0) - (a[1].updated || 0));
+    ui.others.replaceChildren();
+    if (!rows.length) ui.others.append(el('div', { class: 'lt-muted', text: 'No other videos yet' }));
+    for (const [k, v] of rows) {
+      const last = v.segments[v.segments.length - 1];
+      const id = k.slice(3);
+      ui.others.append(
+        el(
+          'div',
+          { class: 'lt-line' },
+          el('a', {
+            class: 'lt-text',
+            href: '/watch?v=' + encodeURIComponent(id) + '&t=' + Math.floor(last.end) + 's',
+            text: (v.title || id) + ' · ' + fmt(last.end),
+          }),
+          el('button', {
+            class: 'lt-del',
+            text: '×',
+            title: 'Delete session',
+            onclick: () => store.remove(k).then(renderOthers),
+          })
+        )
+      );
+    }
+  }
+
+  let flashTimer = null;
+  function flash(msg) {
+    ui.status.textContent = msg;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(renderStatus, 2500);
+  }
+
+  // ---------- UI ----------
+  function buildUI() {
+    const u = {};
+    u.status = el('span', { class: 'lt-muted' });
+    u.segLabel = el('span', { class: 'lt-seg' });
+    u.resume = el('button', {
+      class: 'lt-link',
+      hidden: '',
+      onclick: () => {
+        const last = data.segments[data.segments.length - 1];
+        const v = video();
+        if (!last || !v) return;
+        Object.assign(S, { segStart: last.end, maxT: last.end, nextIdx: null });
+        v.currentTime = last.end;
+        v.play();
+        u.input.focus();
+      },
+    });
+    u.checkBox = el('div', { class: 'lt-check' });
+    u.input = el('textarea', { class: 'lt-input', rows: '4', spellcheck: 'false', placeholder: 'Type what you hear…' });
+    u.playBtn = el('button', { class: 'lt-btn', text: '▶', title: 'Play / pause (Tab)', onclick: togglePlay });
+    u.mainBtn = el('button', {
+      class: 'lt-btn lt-primary',
+      onclick: () => (S.mode === 'listen' ? check() : S.mode === 'check' ? accept() : stopReview()),
+    });
+    u.hint = el('div', { class: 'lt-muted lt-hint' });
+    u.count = el('span', { class: 'lt-muted' });
+    u.reviewBtn = el('button', {
+      class: 'lt-link',
+      onclick: () => {
+        if (S.mode === 'review') {
+          video()?.pause();
+          stopReview();
+        } else startReview(0);
+      },
+    });
+    u.list = el('div', { class: 'lt-list' });
+    u.others = el('div', {});
+    const diffToggle = el('button', {
+      class: 'lt-link',
+      text: 'Show clean',
+      title: 'Switch between the corrected text and the clean text',
+      onclick: () => {
+        S.showDiff = !S.showDiff;
+        diffToggle.textContent = S.showDiff ? 'Show clean' : 'Show corrections';
+        renderList();
+      },
+    });
+    const copyBtn = el('button', {
+      class: 'lt-link',
+      text: 'Copy',
+      onclick: () =>
+        navigator.clipboard.writeText(data.segments.map((s) => s.ref).join('\n')).then(() => flash('Text copied')),
+    });
+    const details = el('details', { class: 'lt-others' }, el('summary', { text: 'Other videos' }), u.others);
+    details.addEventListener('toggle', () => details.open && renderOthers());
+
+    u.root = el(
+      'div',
+      { id: 'lt-root' },
+      el(
+        'div',
+        { class: 'lt-head' },
+        el('strong', { text: 'Listening' }),
+        u.status,
+        el('button', { class: 'lt-del lt-close', text: '×', title: 'Close', onclick: closePanel })
+      ),
+      el(
+        'div',
+        { class: 'lt-current' },
+        el('div', { class: 'lt-row' }, u.segLabel, u.resume),
+        u.checkBox,
+        u.input,
+        el(
+          'div',
+          { class: 'lt-row' },
+          el('button', { class: 'lt-btn', text: '−2 s', title: 'Back 2 s (Ctrl+J)', onclick: () => nudge(-2) }),
+          u.playBtn,
+          el('button', { class: 'lt-btn', text: '+2 s', title: 'Forward 2 s (Ctrl+L)', onclick: () => nudge(2) }),
+          el('button', { class: 'lt-btn', text: '↺ Chunk', title: 'Replay the chunk (Shift+Tab)', onclick: replaySeg }),
+          u.mainBtn
+        ),
+        u.hint
+      ),
+      el('div', { class: 'lt-row lt-listhead' }, u.count, diffToggle, copyBtn, u.reviewBtn),
+      u.list,
+      details
+    );
+
+    u.root.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.target.isContentEditable) {
+        if (e.key === 'Enter' || e.key === 'Escape') {
+          e.preventDefault();
+          e.target.blur();
+          u.input.focus();
+        }
+        return;
+      }
+      const ctrl = e.ctrlKey && !e.metaKey && !e.altKey;
+      let hit = true;
+      if (e.key === 'Tab') e.shiftKey ? replaySeg() : togglePlay();
+      else if (ctrl && e.code === 'KeyK') togglePlay();
+      else if (ctrl && e.code === 'KeyJ') nudge(-2);
+      else if (ctrl && e.code === 'KeyL') nudge(2);
+      else if (e.key === 'Enter' && !e.shiftKey) {
+        if (S.mode === 'listen') check();
+        else if (S.mode === 'check') accept();
+      } else if (e.key === 'Escape') {
+        if (S.mode === 'check') backToEdit();
+        else if (S.mode === 'review') {
+          video()?.pause();
+          stopReview();
+        }
+      } else hit = false;
+      if (hit) e.preventDefault();
+    });
+    for (const type of ['keyup', 'keypress']) u.root.addEventListener(type, (e) => e.stopPropagation());
+    u.root.addEventListener('click', (e) => {
+      if (e.target.closest('button') && !e.target.closest('.lt-list')) u.input.focus();
+    });
+    return u;
+  }
+
+  function openPanel() {
+    if (open || !videoId) return;
+    open = true;
+    if (!ui) {
+      ui = buildUI();
+      html.append(ui.root);
+    }
+    ui.root.hidden = false;
+    html.classList.add('lt-open');
+    window.dispatchEvent(new Event('resize'));
+    resetSeg();
+    setBlind(true);
+    requestCaptions();
+    renderMode();
+    renderList();
+    timer = setInterval(tick, 50);
+  }
+
+  function closePanel() {
+    if (!open) return;
+    open = false;
+    clearInterval(timer);
+    ui.root.hidden = true;
+    html.classList.remove('lt-open');
+    setBlind(false);
+    window.dispatchEvent(new Event('resize'));
+    window.postMessage({ source: 'lt-content', cmd: 'release' }, location.origin);
+  }
+
+  function onNavigate() {
+    const id = location.pathname === '/watch' ? new URLSearchParams(location.search).get('v') : null;
+    if (id === videoId) return;
+    videoId = id;
+    words = [];
+    capState = 'idle';
+    data = { segments: [] };
+    resetSeg();
+    if (!id) return closePanel();
+    store
+      .get('lt:' + id)
+      .catch(() => null)
+      .then((d) => {
+        if (videoId !== id) return;
+        data = d || { segments: [] };
+        if (open) {
+          ui.input.value = '';
+          requestCaptions();
+          renderMode();
+          renderList();
+        }
+      });
+  }
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.cmd === 'toggle') open ? closePanel() : openPanel();
+  });
+  document.addEventListener('yt-navigate-finish', onNavigate);
+  onNavigate();
+})();
