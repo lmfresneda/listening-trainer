@@ -274,3 +274,7 @@ html[dark] #lt-root {
   margin-left: 0;
   text-decoration: none;
 }
+#lt-root .lt-more {
+  display: block;
+  margin: 0 auto 6px;
+}

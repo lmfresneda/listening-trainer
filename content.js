@@ -41,7 +41,7 @@
   let open = false;
   let timer = null;
   let ui = null;
-  const S = { mode: 'listen', segStart: null, maxT: 0, nextIdx: null, stopAt: null, cur: null, review: null, showDiff: true };
+  const S = { mode: 'listen', segStart: null, maxT: 0, nextIdx: null, stopAt: null, cur: null, review: null, showDiff: true, shown: 8 };
 
   const resetSeg = () => Object.assign(S, { mode: 'listen', segStart: null, maxT: 0, nextIdx: null, stopAt: null, cur: null, review: null });
   const idxAt = (t) => {
@@ -274,6 +274,10 @@
     S.cur = null;
     S.stopAt = null;
     S.review = { i };
+    if (data.segments.length - i > S.shown) {
+      S.shown = data.segments.length - i;
+      renderList();
+    }
     setBlind(true);
     renderMode();
     v.currentTime = data.segments[i].start;
@@ -292,8 +296,8 @@
     renderMode();
   }
   function markActive(i) {
-    [...ui.list.children].forEach((line, k) => {
-      const on = k === i;
+    ui.list.querySelectorAll('.lt-line').forEach((line) => {
+      const on = Number(line.dataset.i) === i;
       if (on && !line.classList.contains('lt-active')) line.scrollIntoView({ block: 'nearest' });
       line.classList.toggle('lt-active', on);
     });
@@ -370,11 +374,24 @@
     ui.input.focus();
   }
 
-  function renderList() {
+  function renderList(toTop) {
     if (!ui) return;
     ui.list.replaceChildren();
     let sum = 0;
     let scored = 0;
+    const hidden = Math.max(0, data.segments.length - S.shown);
+    if (hidden) {
+      ui.list.append(
+        el('button', {
+          class: 'lt-link lt-more',
+          text: 'Show earlier chunks (' + hidden + ' hidden)',
+          onclick: () => {
+            S.shown += 8;
+            renderList(true);
+          },
+        })
+      );
+    }
     data.segments.forEach((seg, i) => {
       const d = diffNode(tokenize(seg.typed), tokenize(seg.ref));
       if (!seg.unchecked) {
@@ -383,6 +400,7 @@
       }
       const pct = Math.round(d.score * 100);
       const perfect = !seg.unchecked && pct === 100;
+      if (i < hidden) return;
       let body;
       if (S.showDiff) {
         body = d.box;
@@ -399,7 +417,7 @@
       ui.list.append(
         el(
           'div',
-          { class: 'lt-line' },
+          { class: 'lt-line', 'data-i': i },
           el(
             'span',
             { class: 'lt-when' },
@@ -424,7 +442,7 @@
     });
     const n = data.segments.length;
     ui.count.textContent = n ? n + (n === 1 ? ' line' : ' lines') + (scored ? ' · ' + Math.round((sum / scored) * 100) + '% accuracy' : '') : 'Your corrected text will appear here';
-    ui.list.scrollTop = ui.list.scrollHeight;
+    ui.list.scrollTop = toTop ? 0 : ui.list.scrollHeight;
   }
 
   async function renderOthers() {
@@ -682,6 +700,7 @@
     html.classList.add('lt-open');
     window.dispatchEvent(new Event('resize'));
     resetSeg();
+    S.shown = 8;
     setBlind(true);
     requestCaptions();
     renderMode();
@@ -707,6 +726,7 @@
     words = [];
     capState = 'idle';
     data = { segments: [] };
+    S.shown = 8;
     resetSeg();
     if (!id) return closePanel();
     store
