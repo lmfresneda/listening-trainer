@@ -35,11 +35,24 @@
   const same = (a, b) => a === b || !!WILD[a]?.includes(b) || !!WILD[b]?.includes(a);
   const FILLERS = new Set(['uh', 'uhh', 'um', 'umm', 'uhm', 'er', 'erm', 'ah', 'ahh', 'eh', 'hm', 'hmm', 'mm', 'mmm', 'mhm', 'huh', 'uhhuh']);
   const filler = (n) => FILLERS.has(n);
-  const gap = (n) => (filler(n) ? 0.1 : 1);
+  const gap = (tok) => (tok.opt ? 0.1 : 1);
   const subCost = (a, b) => {
+    if (same(a, b)) return 0;
     if (filler(a) || filler(b)) return filler(a) && filler(b) ? 0 : 9;
-    return same(a, b) ? 0 : similar(a, b) ? 0.6 : 1.2;
+    return similar(a, b) ? 0.6 : 1.2;
   };
+  // Optional tokens: fillers and immediate repeats of 1 to 3 words ("we we", "I think I think").
+  function mark(toks) {
+    const out = toks.map((t) => ({ ...t, opt: filler(t.n) }));
+    for (let len = 1; len <= 3; len++) {
+      for (let i = 0; i + 2 * len <= out.length; i++) {
+        let rep = true;
+        for (let k = 0; k < len && rep; k++) rep = out[i + k].n === out[i + len + k].n;
+        if (rep) for (let k = 0; k < len; k++) out[i + k].opt = true;
+      }
+    }
+    return out;
+  }
 
   const SAME = {
     wanna: ['want', 'to'],
@@ -67,19 +80,19 @@
 
   // A = typed tokens, B = reference tokens. ops: eq | typo | sub | del (typed only) | ins (reference only)
   function align(A, B) {
-    A = expand(A);
-    B = expand(B);
+    A = mark(expand(A));
+    B = mark(expand(B));
     const n = A.length;
     const m = B.length;
     const D = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
-    for (let i = 1; i <= n; i++) D[i][0] = D[i - 1][0] + gap(A[i - 1].n);
-    for (let j = 1; j <= m; j++) D[0][j] = D[0][j - 1] + gap(B[j - 1].n);
+    for (let i = 1; i <= n; i++) D[i][0] = D[i - 1][0] + gap(A[i - 1]);
+    for (let j = 1; j <= m; j++) D[0][j] = D[0][j - 1] + gap(B[j - 1]);
     for (let i = 1; i <= n; i++) {
       for (let j = 1; j <= m; j++) {
         D[i][j] = Math.min(
           D[i - 1][j - 1] + subCost(A[i - 1].n, B[j - 1].n),
-          D[i - 1][j] + gap(A[i - 1].n),
-          D[i][j - 1] + gap(B[j - 1].n)
+          D[i - 1][j] + gap(A[i - 1]),
+          D[i][j - 1] + gap(B[j - 1])
         );
       }
     }
@@ -91,23 +104,26 @@
         const sc = subCost(A[i - 1].n, B[j - 1].n);
         if (Math.abs(D[i][j] - (D[i - 1][j - 1] + sc)) < 1e-9) {
           const t = sc === 0 ? 'eq' : sc < 1 ? 'typo' : 'sub';
-          ops.push({ t, typed: A[i - 1].raw, ref: B[j - 1].raw, filler: filler(B[j - 1].n) });
+          ops.push({ t, typed: A[i - 1].raw, ref: B[j - 1].raw, filler: B[j - 1].opt });
           i--;
           j--;
           continue;
         }
       }
-      if (i > 0 && Math.abs(D[i][j] - (D[i - 1][j] + gap(A[i - 1].n))) < 1e-9) {
-        ops.push({ t: 'del', typed: A[i - 1].raw, filler: filler(A[i - 1].n) });
+      if (i > 0 && Math.abs(D[i][j] - (D[i - 1][j] + gap(A[i - 1]))) < 1e-9) {
+        ops.push({ t: 'del', typed: A[i - 1].raw, filler: A[i - 1].opt });
         i--;
       } else {
-        ops.push({ t: 'ins', ref: B[j - 1].raw, filler: filler(B[j - 1].n) });
+        ops.push({ t: 'ins', ref: B[j - 1].raw, n: B[j - 1].n, filler: B[j - 1].opt });
         j--;
       }
     }
     ops.reverse();
+    ops.forEach((o, k) => {
+      if (o.t === 'ins' && !o.ref && ops[k - 1]?.t !== 'ins') o.ref = o.n;
+    });
     const eq = ops.filter((o) => o.t === 'eq' && !o.filler).length;
-    const total = B.filter((b) => !filler(b.n)).length;
+    const total = B.filter((b) => !b.opt).length;
     return { cost: D[n][m], ops, score: total ? eq / total : 1 };
   }
 
