@@ -255,3 +255,22 @@ html[dark] #lt-root {
   overflow-y: auto;
   margin-top: 6px;
 }
+#lt-root .lt-share {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  background: var(--bg);
+  overflow-y: auto;
+}
+#lt-root .lt-card {
+  width: 100%;
+  border-radius: 12px;
+}
+#lt-root a.lt-btn {
+  margin-left: 0;
+  text-decoration: none;
+}

@@ -11,6 +11,7 @@ It works in Chrome, Brave and other Chromium browsers. It has no backend, no acc
 3. Type what you heard and press Enter. The extension compares your text with the captions for that chunk: wrong words are struck through, missing words are highlighted, and near misses (typos) are highlighted in amber. The chunk is replayed with captions visible.
 4. Press Enter again to save the line. Saved lines show their accuracy and can be switched between the corrected view and the clean text.
 5. Click "Review" to replay everything you have worked on, with the current line highlighted.
+6. Click "Share" to get a summary card of the session as an image, ready to download or copy.
 
 Sessions are saved per video in the browser, so you can come back to a video and continue where you left off.
 

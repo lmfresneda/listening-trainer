@@ -4,7 +4,7 @@
   window.__ltContent = true;
 
   const LANG = 'en';
-  const { tokenize, align, buildWords } = globalThis.LT;
+  const { norm, tokenize, align, buildWords } = globalThis.LT;
 
   const el = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
@@ -457,6 +457,78 @@
     }
   }
 
+  function sessionStats() {
+    const day = (t) => new Date(t || 0).toDateString();
+    const last = Math.max(...data.segments.map((s) => s.at || 0));
+    const mine = data.segments.filter((s) => !s.unchecked && day(s.at) === day(last));
+    if (!mine.length) return null;
+    const missed = new Map();
+    let sum = 0;
+    let words = 0;
+    let perfect = 0;
+    let seconds = 0;
+    for (const seg of mine) {
+      const r = align(tokenize(seg.typed), tokenize(seg.ref));
+      sum += r.score;
+      seconds += Math.max(0, seg.end - seg.start);
+      if (Math.round(r.score * 100) === 100) perfect++;
+      for (const o of r.ops) {
+        if (o.filler || !o.ref) continue;
+        words++;
+        const k = norm(o.ref);
+        if (o.t !== 'eq' && k.length > 1) missed.set(k, (missed.get(k) || 0) + 1);
+      }
+    }
+    return {
+      videoId,
+      title: document.title.replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, ''),
+      channel: document.querySelector('ytd-watch-metadata ytd-channel-name a')?.textContent.trim() || '',
+      date: new Date(last).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+      accuracy: Math.round((sum / mine.length) * 100),
+      lines: mine.length,
+      words,
+      perfect,
+      seconds,
+      missed: [...missed.entries()]
+        .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
+        .slice(0, 6)
+        .map(([w]) => w),
+    };
+  }
+
+  let shareUrl = null;
+  async function openShare() {
+    const stats = sessionStats();
+    if (!stats) return flash('Nothing checked yet to share');
+    flash('Building the card…');
+    const canvas = await globalThis.LTShare.card(stats);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (shareUrl) URL.revokeObjectURL(shareUrl);
+    shareUrl = URL.createObjectURL(blob);
+    const name = 'listening-trainer-' + new Date().toISOString().slice(0, 10) + '.png';
+    const close = () => (ui.share.hidden = true);
+    ui.share.replaceChildren(
+      el('img', { class: 'lt-card', src: shareUrl, alt: 'Session summary' }),
+      el(
+        'div',
+        { class: 'lt-row' },
+        el('a', { class: 'lt-btn lt-primary', href: shareUrl, download: name, text: 'Download' }),
+        el('button', {
+          class: 'lt-btn',
+          text: 'Copy image',
+          onclick: () =>
+            navigator.clipboard
+              .write([new ClipboardItem({ 'image/png': blob })])
+              .then(() => flash('Image copied'))
+              .catch(() => flash('Could not copy, use Download')),
+        }),
+        el('button', { class: 'lt-btn', text: 'Close', onclick: close })
+      )
+    );
+    ui.share.hidden = false;
+    renderStatus();
+  }
+
   let flashTimer = null;
   function flash(msg) {
     ui.status.textContent = msg;
@@ -521,6 +593,8 @@
       onclick: () =>
         navigator.clipboard.writeText(data.segments.map((s) => s.ref).join('\n')).then(() => flash('Text copied')),
     });
+    const shareBtn = el('button', { class: 'lt-link', text: 'Share', title: 'Session summary as an image', onclick: openShare });
+    u.share = el('div', { class: 'lt-share', hidden: '' });
     const details = el('details', { class: 'lt-others' }, el('summary', { text: 'Other videos' }), u.others);
     details.addEventListener('toggle', () => details.open && renderOthers());
 
@@ -551,13 +625,19 @@
         ),
         u.hint
       ),
-      el('div', { class: 'lt-row lt-listhead' }, u.count, diffToggle, copyBtn, u.reviewBtn),
+      el('div', { class: 'lt-row lt-listhead' }, u.count, diffToggle, copyBtn, shareBtn, u.reviewBtn),
       u.list,
-      details
+      details,
+      u.share
     );
 
     u.root.addEventListener('keydown', (e) => {
       e.stopPropagation();
+      if (e.key === 'Escape' && !u.share.hidden) {
+        e.preventDefault();
+        u.share.hidden = true;
+        return;
+      }
       if (e.target.isContentEditable) {
         if (e.key === 'Enter' || e.key === 'Escape') {
           e.preventDefault();

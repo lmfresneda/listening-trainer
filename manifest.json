@@ -27,7 +27,7 @@
     },
     {
       "matches": ["https://www.youtube.com/*"],
-      "js": ["lib.js", "content.js"],
+      "js": ["lib.js", "share.js", "content.js"],
       "css": ["content.css"],
       "run_at": "document_idle"
     }
