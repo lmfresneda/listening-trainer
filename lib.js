@@ -33,7 +33,13 @@
 
   const WILD = { "'s": ['is', 'has', 'us'], "'d": ['would', 'had', 'did'] };
   const same = (a, b) => a === b || !!WILD[a]?.includes(b) || !!WILD[b]?.includes(a);
-  const subCost = (a, b) => (same(a, b) ? 0 : similar(a, b) ? 0.6 : 1.2);
+  const FILLERS = new Set(['uh', 'uhh', 'um', 'umm', 'uhm', 'er', 'erm', 'ah', 'ahh', 'eh', 'hm', 'hmm', 'mm', 'mmm', 'mhm', 'huh', 'uhhuh']);
+  const filler = (n) => FILLERS.has(n);
+  const gap = (n) => (filler(n) ? 0.1 : 1);
+  const subCost = (a, b) => {
+    if (filler(a) || filler(b)) return filler(a) && filler(b) ? 0 : 9;
+    return same(a, b) ? 0 : similar(a, b) ? 0.6 : 1.2;
+  };
 
   const SAME = {
     wanna: ['want', 'to'],
@@ -66,11 +72,15 @@
     const n = A.length;
     const m = B.length;
     const D = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
-    for (let i = 1; i <= n; i++) D[i][0] = i;
-    for (let j = 1; j <= m; j++) D[0][j] = j;
+    for (let i = 1; i <= n; i++) D[i][0] = D[i - 1][0] + gap(A[i - 1].n);
+    for (let j = 1; j <= m; j++) D[0][j] = D[0][j - 1] + gap(B[j - 1].n);
     for (let i = 1; i <= n; i++) {
       for (let j = 1; j <= m; j++) {
-        D[i][j] = Math.min(D[i - 1][j - 1] + subCost(A[i - 1].n, B[j - 1].n), D[i - 1][j] + 1, D[i][j - 1] + 1);
+        D[i][j] = Math.min(
+          D[i - 1][j - 1] + subCost(A[i - 1].n, B[j - 1].n),
+          D[i - 1][j] + gap(A[i - 1].n),
+          D[i][j - 1] + gap(B[j - 1].n)
+        );
       }
     }
     const ops = [];
@@ -80,23 +90,25 @@
       if (i > 0 && j > 0) {
         const sc = subCost(A[i - 1].n, B[j - 1].n);
         if (Math.abs(D[i][j] - (D[i - 1][j - 1] + sc)) < 1e-9) {
-          ops.push({ t: sc === 0 ? 'eq' : sc < 1 ? 'typo' : 'sub', typed: A[i - 1].raw, ref: B[j - 1].raw });
+          const t = sc === 0 ? 'eq' : sc < 1 ? 'typo' : 'sub';
+          ops.push({ t, typed: A[i - 1].raw, ref: B[j - 1].raw, filler: filler(B[j - 1].n) });
           i--;
           j--;
           continue;
         }
       }
-      if (i > 0 && Math.abs(D[i][j] - (D[i - 1][j] + 1)) < 1e-9) {
-        ops.push({ t: 'del', typed: A[i - 1].raw });
+      if (i > 0 && Math.abs(D[i][j] - (D[i - 1][j] + gap(A[i - 1].n))) < 1e-9) {
+        ops.push({ t: 'del', typed: A[i - 1].raw, filler: filler(A[i - 1].n) });
         i--;
       } else {
-        ops.push({ t: 'ins', ref: B[j - 1].raw });
+        ops.push({ t: 'ins', ref: B[j - 1].raw, filler: filler(B[j - 1].n) });
         j--;
       }
     }
     ops.reverse();
-    const eq = ops.filter((o) => o.t === 'eq').length;
-    return { cost: D[n][m], ops, score: m ? eq / m : 1 };
+    const eq = ops.filter((o) => o.t === 'eq' && !o.filler).length;
+    const total = B.filter((b) => !filler(b.n)).length;
+    return { cost: D[n][m], ops, score: total ? eq / total : 1 };
   }
 
   const clean = (s) => s.replace(/\[[^\]]*\]|\([^)]*\)|>>|[♪♫]/g, ' ');

@@ -36,6 +36,7 @@
   let words = [];
   let precise = false;
   let capState = 'idle';
+  let capWhy = '';
   let capKind = '';
   let open = false;
   let timer = null;
@@ -89,6 +90,7 @@
       S.nextIdx = null;
     } else if (e.data.type === 'none') {
       capState = 'none';
+      capWhy = e.data.why || '';
     }
     if (open) renderStatus();
   });
@@ -171,6 +173,10 @@
     const v = video();
     if (!typed || !v) return;
     if (capState === 'loading') return flash('Captions are still loading');
+    if (capState === 'none' && capWhy !== 'no track') {
+      requestCaptions();
+      return flash('Captions failed to load, retrying. Check again in a few seconds');
+    }
     v.pause();
     const tEnd = Math.max(S.maxT, S.segStart);
     const A = tokenize(typed);
@@ -236,6 +242,7 @@
       end: to,
       typed: c.typed,
       ref: ref.length ? ref.map((w) => w.raw).join(' ') : c.typed,
+      unchecked: !ref.length,
       at: Date.now(),
     };
     data.segments.push(seg);
@@ -299,8 +306,9 @@
     for (const o of ops) {
       const struck = o.t === 'del' || o.t === 'sub' || o.t === 'typo';
       if (o.t === 'eq' && o.ref) box.append(o.ref + ' ');
-      if (struck && o.typed) box.append(el('s', { text: o.typed }), ' ');
-      if ((o.t === 'ins' || o.t === 'sub') && o.ref) box.append(el('mark', { text: o.ref }), ' ');
+      const fill = o.filler ? 'lt-filler' : '';
+      if (struck && o.typed) box.append(el('s', { class: fill, text: o.typed }), ' ');
+      if ((o.t === 'ins' || o.t === 'sub') && o.ref) box.append(el('mark', { class: fill, text: o.ref }), ' ');
       if (o.t === 'typo' && o.ref) box.append(el('mark', { class: 'lt-typo', text: o.ref }), ' ');
     }
     return { box, score };
@@ -312,7 +320,10 @@
       idle: '',
       loading: 'Loading captions…',
       ready: capKind === 'asr' ? 'Auto-generated captions' : 'Author captions',
-      none: 'No English captions: your text is saved as typed',
+      none:
+        capWhy === 'no track'
+          ? 'No English captions: lines are saved unchecked'
+          : 'Captions failed to load (' + capWhy + '). Click to retry',
     }[capState];
     ui.status.textContent = txt;
   }
@@ -363,11 +374,15 @@
     if (!ui) return;
     ui.list.replaceChildren();
     let sum = 0;
+    let scored = 0;
     data.segments.forEach((seg, i) => {
       const d = diffNode(tokenize(seg.typed), tokenize(seg.ref));
-      sum += d.score;
+      if (!seg.unchecked) {
+        sum += d.score;
+        scored++;
+      }
       const pct = Math.round(d.score * 100);
-      const perfect = pct === 100;
+      const perfect = !seg.unchecked && pct === 100;
       let body;
       if (S.showDiff) {
         body = d.box;
@@ -392,7 +407,7 @@
             ...(perfect ? [el('span', { text: '🎉' })] : [])
           ),
           body,
-          el('span', { class: 'lt-pct' + (perfect ? ' lt-perfect' : ''), text: pct + '%' }),
+          el('span', { class: 'lt-pct' + (perfect ? ' lt-perfect' : ''), text: seg.unchecked ? 'unchecked' : pct + '%' }),
           el('button', {
             class: 'lt-del',
             text: '×',
@@ -408,7 +423,7 @@
       );
     });
     const n = data.segments.length;
-    ui.count.textContent = n ? n + (n === 1 ? ' line' : ' lines') + ' · ' + Math.round((sum / n) * 100) + '% accuracy' : 'Your corrected text will appear here';
+    ui.count.textContent = n ? n + (n === 1 ? ' line' : ' lines') + (scored ? ' · ' + Math.round((sum / scored) * 100) + '% accuracy' : '') : 'Your corrected text will appear here';
     ui.list.scrollTop = ui.list.scrollHeight;
   }
 
@@ -452,7 +467,10 @@
   // ---------- UI ----------
   function buildUI() {
     const u = {};
-    u.status = el('span', { class: 'lt-muted' });
+    u.status = el('span', {
+      class: 'lt-muted',
+      onclick: () => capState === 'none' && capWhy !== 'no track' && requestCaptions(),
+    });
     u.segLabel = el('span', { class: 'lt-seg' });
     u.resume = el('button', {
       class: 'lt-link',

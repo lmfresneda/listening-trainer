@@ -9,9 +9,10 @@
 
   const post = (msg) => window.postMessage({ source: 'lt-inject', ...msg }, location.origin);
 
-  function deliver(rec) {
+  function deliver(rec, loose) {
     if (!pending || rec.videoId !== pending.videoId) return;
-    if (rec.lang !== pending.track.languageCode || rec.kind !== (pending.track.kind || '')) return;
+    const exact = rec.lang === pending.track.languageCode && rec.kind === (pending.track.kind || '');
+    if (!exact && !(loose && rec.lang.startsWith(pending.lang))) return;
     clearTimeout(pending.timer);
     pending = null;
     post({ type: 'captions', videoId: rec.videoId, lang: rec.lang, kind: rec.kind, events: rec.events });
@@ -74,47 +75,62 @@
     const pr = player?.getPlayerResponse?.();
     if (!pr || pr.videoDetails?.videoId !== videoId) {
       if (attempt < 40) setTimeout(() => want(videoId, lang, attempt + 1), 250);
-      else post({ type: 'none', videoId });
+      else post({ type: 'none', videoId, why: 'player not ready' });
       return;
     }
     const tracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
     const cands = tracks.filter((t) => (t.languageCode || '').startsWith(lang));
     const track = cands.find((t) => t.kind !== 'asr') || cands[0];
     if (!track) {
-      post({ type: 'none', videoId });
+      post({ type: 'none', videoId, why: 'no track' });
       return;
     }
     if (pending) clearTimeout(pending.timer);
-    pending = { videoId, track, timer: null };
+    pending = { videoId, lang, track, timer: null };
+    const mine = () => pending && pending.videoId === videoId && pending.track === track;
+    const pick = () => {
+      try {
+        player.setOption('captions', 'track', { languageCode: track.languageCode, kind: track.kind });
+      } catch {}
+    };
 
     const hit = cache.find(
       (r) => r.videoId === videoId && r.lang === track.languageCode && r.kind === (track.kind || '')
     );
     if (ccWasOn === null) ccWasOn = ccIsOn();
-    try {
-      if (!ccIsOn()) ccButton()?.click();
-      player.setOption('captions', 'track', { languageCode: track.languageCode, kind: track.kind });
-    } catch {}
+    if (!ccIsOn()) ccButton()?.click();
+    pick();
     if (hit) {
       deliver(hit);
       return;
     }
+    setTimeout(() => mine() && pick(), 700);
     setTimeout(() => {
-      if (!pending || pending.videoId !== videoId || !ccIsOn()) return;
-      ccButton()?.click();
-      setTimeout(() => !ccIsOn() && ccButton()?.click(), 300);
-    }, 1500);
+      if (!mine()) return;
+      if (ccIsOn()) ccButton()?.click();
+      setTimeout(() => {
+        if (!mine()) return;
+        if (!ccIsOn()) ccButton()?.click();
+        pick();
+        setTimeout(() => mine() && pick(), 700);
+      }, 300);
+    }, 1800);
     pending.timer = setTimeout(async () => {
-      if (!pending || pending.videoId !== videoId) return;
+      if (!mine()) return;
+      const near = cache.filter((r) => r.videoId === videoId && r.lang.startsWith(lang));
+      const alt = near.find((r) => r.kind !== 'asr') || near[0];
+      if (alt) return deliver(alt, true);
       try {
         const r = await origFetch(track.baseUrl + '&fmt=json3', { credentials: 'include' });
         handle(track.baseUrl, await r.text());
       } catch {}
-      if (pending && pending.videoId === videoId) {
+      if (mine()) {
         pending = null;
-        post({ type: 'none', videoId });
+        const cc = ccButton() ? (ccIsOn() ? 'on' : 'off') : 'missing';
+        const seen = cache.filter((r) => r.videoId === videoId).map((r) => r.lang + (r.kind ? '.' + r.kind : ''));
+        post({ type: 'none', videoId, why: 'not captured, cc ' + cc + ', seen ' + (seen.join(' ') || 'nothing') });
       }
-    }, 4000);
+    }, 5000);
   }
 
   function release() {

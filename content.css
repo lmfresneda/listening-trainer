@@ -121,6 +121,12 @@ html[dark] #lt-root {
   border-radius: 3px;
   padding: 0 2px;
 }
+#lt-root .lt-diff mark.lt-filler {
+  background: rgba(62, 166, 255, 0.3);
+}
+#lt-root .lt-diff s.lt-filler {
+  color: #3ea6ff;
+}
 #lt-root .lt-diff mark.lt-typo {
   background: rgba(255, 180, 0, 0.35);
 }
