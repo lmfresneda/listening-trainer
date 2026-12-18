@@ -49,7 +49,40 @@
     while (i < words.length && words[i].t < t) i++;
     return i;
   };
-  const DEFAULTS = { chunk: 5, step: 2, shown: 8, autoplay: false, repeats: true, contractions: true, fillers: globalThis.LT.fillers.join(', ') };
+  const LANGS = {
+    ar: 'Arabic', bg: 'Bulgarian', ca: 'Catalan', zh: 'Chinese', hr: 'Croatian', cs: 'Czech', da: 'Danish', nl: 'Dutch',
+    eu: 'Basque', fi: 'Finnish', fr: 'French', gl: 'Galician', de: 'German', el: 'Greek', he: 'Hebrew', hi: 'Hindi',
+    hu: 'Hungarian', id: 'Indonesian', it: 'Italian', ja: 'Japanese', ko: 'Korean', nb: 'Norwegian', fa: 'Persian',
+    pl: 'Polish', pt: 'Portuguese', ro: 'Romanian', ru: 'Russian', sr: 'Serbian', sk: 'Slovak', es: 'Spanish',
+    sv: 'Swedish', th: 'Thai', tr: 'Turkish', uk: 'Ukrainian', vi: 'Vietnamese',
+  };
+  const myLang = () => LANGS[navigator.language.split('-')[0]] || 'Spanish';
+  const DEFAULTS = {
+    chunk: 5,
+    step: 2,
+    shown: 8,
+    autoplay: false,
+    repeats: true,
+    contractions: true,
+    fillers: globalThis.LT.fillers.join(', '),
+    kind: 'dictation',
+    aiProvider: 'openai',
+    aiBase: 'https://api.openai.com/v1',
+    aiModel: '',
+    aiKeys: {},
+    aiLang: myLang(),
+  };
+  const PROVIDERS = {
+    openai: ['OpenAI', 'https://api.openai.com/v1'],
+    anthropic: ['Anthropic', ''],
+    gemini: ['Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai'],
+    openrouter: ['OpenRouter', 'https://openrouter.ai/api/v1'],
+    groq: ['Groq', 'https://api.groq.com/openai/v1'],
+    mistral: ['Mistral', 'https://api.mistral.ai/v1'],
+    ollama: ['Ollama (local)', 'http://localhost:11434/v1'],
+    custom: ['Other (OpenAI-compatible)', ''],
+  };
+  const AI_KEYS = ['aiProvider', 'aiBase', 'aiModel', 'aiKeys', 'aiLang'];
   const cfg = { ...DEFAULTS };
   const applyCfg = () =>
     globalThis.LT.configure({ fillers: cfg.fillers.split(/[\s,]+/), repeats: cfg.repeats, contractions: cfg.contractions });
@@ -68,6 +101,21 @@
     S.capAt = cap;
     return cap;
   }
+  const meaning = () => cfg.kind === 'meaning';
+  const aiKey = () => cfg.aiKeys[cfg.aiProvider] || '';
+  const aiCfg = () => ({ provider: cfg.aiProvider, base: cfg.aiBase, model: cfg.aiModel, key: aiKey(), lang: cfg.aiLang });
+  const aiReady = () => !!cfg.aiModel && (cfg.aiProvider === 'anthropic' ? !!aiKey() : !!cfg.aiBase);
+  const askModels = () =>
+    chrome.runtime
+      .sendMessage({ cmd: 'models', ai: aiCfg() })
+      .then((r) => r || { ok: false, error: 'No answer from the extension. Reload it and this tab' })
+      .catch((e) => ({ ok: false, error: e.message || String(e) }));
+  const askAI = (payload) =>
+    chrome.runtime
+      .sendMessage({ cmd: 'judge', ai: aiCfg(), payload })
+      .then((r) => r || { ok: false, error: 'No answer from the extension. Reload it and this tab' })
+      .catch((e) => ({ ok: false, error: e.message || String(e) }));
+  const verdict = (score) => (score >= 85 ? 'Got it' : score >= 50 ? 'Partly' : 'Missed');
   const setBlind = (on) => html.classList.toggle('lt-blind', on);
   const save = () => {
     if (!videoId) return;
@@ -181,11 +229,20 @@
       requestCaptions();
       return flash('Captions failed to load, retrying. Check again in a few seconds');
     }
+    if (meaning() && !words.length) return flash('Meaning mode needs captions');
+    if (meaning() && !aiReady()) {
+      openSettings();
+      return flash('Set up the AI first');
+    }
     v.pause();
     const tEnd = Math.max(S.maxT, S.segStart);
     const A = tokenize(typed);
     const cur = { typed, A, s: 0, e: 0, tStart: S.segStart, tEnd };
-    if (words.length) {
+    if (meaning()) {
+      cur.kind = 'meaning';
+      cur.s = S.nextIdx ?? idxAt(S.segStart - 0.1);
+      cur.e = Math.max(cur.s, idxAt(tEnd));
+    } else if (words.length) {
       const tol = precise ? 0.6 : 1.5;
       const extra = tEnd >= capFor(S.segStart) - 0.05 ? 0 : precise ? 3 : 5;
       const sBase = S.nextIdx ?? idxAt(S.segStart - 0.1);
@@ -209,6 +266,36 @@
     setBlind(false);
     renderMode();
     playCheck();
+    if (cur.kind === 'meaning') judge();
+  }
+
+  let judgeTimer = null;
+  function judge(delay = 0) {
+    const c = S.cur;
+    if (!c || c.kind !== 'meaning') return;
+    const seq = (c.seq = (c.seq || 0) + 1);
+    c.ai = { state: 'loading' };
+    renderMode();
+    clearTimeout(judgeTimer);
+    judgeTimer = setTimeout(async () => {
+      const ref = words.slice(c.s, c.e);
+      if (!ref.length) {
+        c.ai = { state: 'error', error: 'No captions in this chunk' };
+        return S.cur === c && renderMode();
+      }
+      const text = (list) => list.map((w) => w.raw).join(' ');
+      const t0 = ref[0].t;
+      const t1 = ref[ref.length - 1].t;
+      const r = await askAI({
+        before: text(words.slice(idxAt(t0 - 10), c.s)),
+        excerpt: text(ref),
+        after: text(words.slice(c.e, idxAt(t1 + 5))),
+        answer: c.typed,
+      });
+      if (S.cur !== c || c.seq !== seq) return;
+      c.ai = r.ok ? { state: 'done', score: r.score, note: r.note } : { state: 'error', error: r.error };
+      renderMode();
+    }, delay);
   }
 
   function checkRange() {
@@ -234,12 +321,14 @@
     if (!c || !words.length) return;
     if (which === 's') c.s = Math.max(0, Math.min(c.e, c.s + d));
     else c.e = Math.max(c.s, Math.min(words.length, c.e + d));
+    if (c.kind === 'meaning') return judge(900);
     renderMode();
   }
 
   function accept() {
     const c = S.cur;
     const v = video();
+    if (c.kind === 'meaning' && c.ai?.state === 'loading') return flash('Still checking the meaning');
     const { ref, from, to } = checkRange();
     const seg = {
       start: ref.length ? ref[0].t : from,
@@ -249,6 +338,11 @@
       unchecked: !ref.length,
       at: Date.now(),
     };
+    if (c.kind === 'meaning') {
+      seg.kind = 'meaning';
+      if (c.ai?.state === 'done') Object.assign(seg, { score: c.ai.score / 100, note: c.ai.note });
+      else seg.unchecked = true;
+    }
     data.segments.push(seg);
     data.segments.sort((a, b) => a.start - b.start);
     save();
@@ -347,7 +441,26 @@
       const c = S.cur;
       const ref = words.slice(c.s, c.e);
       if (ref.length) {
-        const { box, score } = diffNode(c.A, ref);
+        const isMeaning = c.kind === 'meaning';
+        const ai = c.ai || { state: 'loading' };
+        const { box, score } = isMeaning
+          ? {
+              box: el(
+                'div',
+                { class: 'lt-diff' },
+                el('div', { text: ref.map((w) => w.raw).join(' ') }),
+                ai.state === 'error'
+                  ? el(
+                      'div',
+                      { class: 'lt-note lt-error' },
+                      ai.error + ' ',
+                      el('button', { class: 'lt-link', text: 'Retry', onclick: () => judge() })
+                    )
+                  : el('div', { class: 'lt-note', text: ai.state === 'done' ? verdict(ai.score) + '. ' + ai.note : 'Checking the meaning…' })
+              ),
+              score: ai.state === 'done' ? ai.score / 100 : null,
+            }
+          : diffNode(c.A, ref);
         const btn = (label, which, d, title) =>
           el('button', { class: 'lt-mini', text: label, title, onclick: () => adjust(which, d) });
         ui.checkBox.append(
@@ -358,7 +471,7 @@
             el('span', { text: 'Start' }),
             btn('−', 's', 1, 'Remove the first word'),
             btn('+', 's', -1, 'Add a word before'),
-            el('span', { class: 'lt-score', text: Math.round(score * 100) + '%' }),
+            el('span', { class: 'lt-score', text: score == null ? '…' : Math.round(score * 100) + '%' }),
             el('span', { text: 'End' }),
             btn('−', 'e', -1, 'Remove the last word'),
             btn('+', 'e', 1, 'Add a word after')
@@ -376,6 +489,9 @@
           ? 'Esc stops the review'
           : 'Enter checks · Tab play/pause · Shift+Tab replays the chunk · Ctrl+J / Ctrl+L ∓' + cfg.step + ' s';
     ui.reviewBtn.textContent = m === 'review' ? '■ Stop' : '▶ Review';
+    ui.input.placeholder = meaning() ? 'Write what it means, in your own language…' : 'Type what you hear…';
+    ui.kindD.classList.toggle('lt-on', !meaning());
+    ui.kindM.classList.toggle('lt-on', meaning());
     ui.input.focus();
   }
 
@@ -384,6 +500,8 @@
     ui.list.replaceChildren();
     let sum = 0;
     let scored = 0;
+    let mSum = 0;
+    let mScored = 0;
     const hidden = Math.max(0, data.segments.length - S.shown);
     if (hidden) {
       ui.list.append(
@@ -398,16 +516,30 @@
       );
     }
     data.segments.forEach((seg, i) => {
-      const d = diffNode(tokenize(seg.typed), tokenize(seg.ref));
+      const isMeaning = seg.kind === 'meaning';
+      const d = isMeaning ? { score: seg.score || 0 } : diffNode(tokenize(seg.typed), tokenize(seg.ref));
       if (!seg.unchecked) {
-        sum += d.score;
-        scored++;
+        if (isMeaning) {
+          mSum += d.score;
+          mScored++;
+        } else {
+          sum += d.score;
+          scored++;
+        }
       }
       const pct = Math.round(d.score * 100);
       const perfect = !seg.unchecked && pct === 100;
       if (i < hidden) return;
       let body;
-      if (S.showDiff) {
+      if (S.showDiff && isMeaning) {
+        body = el(
+          'span',
+          { class: 'lt-diff' },
+          el('div', { text: seg.ref }),
+          el('div', { class: 'lt-mine', text: seg.typed }),
+          ...(seg.note ? [el('div', { class: 'lt-note', text: seg.note })] : [])
+        );
+      } else if (S.showDiff) {
         body = d.box;
       } else {
         body = el('span', { class: 'lt-text', contenteditable: 'plaintext-only', spellcheck: 'false', text: seg.ref });
@@ -447,7 +579,7 @@
       );
     });
     const n = data.segments.length;
-    ui.count.textContent = n ? n + (n === 1 ? ' line' : ' lines') + (scored ? ' · ' + Math.round((sum / scored) * 100) + '% accuracy' : '') : 'Your corrected text will appear here';
+    ui.count.textContent = n ? n + (n === 1 ? ' line' : ' lines') + (scored ? ' · ' + Math.round((sum / scored) * 100) + '% accuracy' : '') + (mScored ? ' · ' + Math.round((mSum / mScored) * 100) + '% meaning' : '') : 'Your corrected text will appear here';
     ui.list.scrollTop = toTop ? 0 : ui.list.scrollHeight;
   }
 
@@ -481,12 +613,14 @@
     }
   }
 
-  function sessionStats(all) {
+  const kindOf = (seg) => (seg.kind === 'meaning' ? 'meaning' : 'dictation');
+  function sessionStats(all, kind) {
     const day = (t) => new Date(t || 0).toDateString();
     const short = (t, year) =>
       new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(year && { year: 'numeric' }) });
-    const last = Math.max(...data.segments.map((s) => s.at || 0));
-    const mine = data.segments.filter((s) => !s.unchecked && (all || day(s.at) === day(last)));
+    const pool = data.segments.filter((s) => !s.unchecked && (!kind || kindOf(s) === kind));
+    const last = Math.max(...pool.map((s) => s.at || 0));
+    const mine = pool.filter((s) => all || day(s.at) === day(last));
     if (!mine.length) return null;
     const first = Math.min(...mine.map((s) => s.at || last));
     const date = day(first) === day(last) ? short(last, true) : short(first) + ' to ' + short(last, true);
@@ -495,10 +629,19 @@
     let words = 0;
     let perfect = 0;
     let seconds = 0;
+    let mSum = 0;
+    let mLines = 0;
     for (const seg of mine) {
+      seconds += Math.max(0, seg.end - seg.start);
+      if (seg.kind === 'meaning') {
+        mSum += seg.score || 0;
+        mLines++;
+        words += tokenize(seg.ref).length;
+        if (Math.round((seg.score || 0) * 100) === 100) perfect++;
+        continue;
+      }
       const r = align(tokenize(seg.typed), tokenize(seg.ref));
       sum += r.score;
-      seconds += Math.max(0, seg.end - seg.start);
       if (Math.round(r.score * 100) === 100) perfect++;
       for (const o of r.ops) {
         if (o.filler || !o.ref) continue;
@@ -512,7 +655,9 @@
       title: document.title.replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, ''),
       channel: document.querySelector('ytd-watch-metadata ytd-channel-name a')?.textContent.trim() || '',
       date,
-      accuracy: Math.round((sum / mine.length) * 100),
+      accuracy: mine.length > mLines ? Math.round((sum / (mine.length - mLines)) * 100) : null,
+      meaning: mLines ? Math.round((mSum / mLines) * 100) : null,
+      meaningLines: mLines,
       lines: mine.length,
       words,
       perfect,
@@ -527,12 +672,15 @@
   let shareUrl = null;
   let shareSeq = 0;
   let shareAll = false;
+  let shareKind = '';
   function refreshShare() {
     if (!ui.share.hidden) openShare(true);
   }
   async function openShare(quiet) {
     const seq = ++shareSeq;
-    const stats = sessionStats(shareAll);
+    const kinds = new Set(data.segments.filter((s) => !s.unchecked).map(kindOf));
+    if (!kinds.has(shareKind)) shareKind = '';
+    const stats = sessionStats(shareAll, shareKind);
     if (!stats) {
       ui.share.hidden = true;
       return quiet === true ? undefined : flash('Nothing checked yet to share');
@@ -543,7 +691,7 @@
     if (seq !== shareSeq) return;
     if (shareUrl) URL.revokeObjectURL(shareUrl);
     shareUrl = URL.createObjectURL(blob);
-    const name = 'listening-trainer-' + (shareAll ? 'total-' : '') + new Date().toISOString().slice(0, 10) + '.png';
+    const name = 'listening-trainer-' + (shareAll ? 'total-' : '') + (shareKind ? shareKind + '-' : '') + new Date().toISOString().slice(0, 10) + '.png';
     const close = () => (ui.share.hidden = true);
     const scope = (all, text) =>
       el('button', {
@@ -554,8 +702,25 @@
           openShare(true);
         },
       });
+    const pick = (kind, text) =>
+      el('button', {
+        class: 'lt-link' + (shareKind === kind ? ' lt-on' : ''),
+        text,
+        onclick: () => {
+          shareKind = kind;
+          openShare(true);
+        },
+      });
     ui.share.replaceChildren(
-      el('div', { class: 'lt-row' }, scope(false, 'Last session'), scope(true, 'Whole video')),
+      el(
+        'div',
+        { class: 'lt-row' },
+        scope(false, 'Last session'),
+        scope(true, 'Whole video'),
+        ...(kinds.size > 1
+          ? [el('span', { class: 'lt-kind' }, pick('', 'Both'), pick('dictation', 'Dictation'), pick('meaning', 'Meaning'))]
+          : [])
+      ),
       el('img', { class: 'lt-card', src: shareUrl, alt: 'Session summary' }),
       el(
         'div',
@@ -618,6 +783,79 @@
       cfg.fillers = fillers.value.trim();
       cfgChanged();
     });
+    const str = (key, label, hint, attrs = {}, after) => {
+      const input = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', ...attrs });
+      input.value = cfg[key];
+      input.addEventListener('change', () => {
+        cfg[key] = input.value.trim();
+        cfgChanged();
+        if (after) after();
+      });
+      return el('label', { class: 'lt-field lt-wide' }, el('span', { text: label }), input, el('small', { text: hint }));
+    };
+    const reopen = () => {
+      const top = ui.settings.scrollTop;
+      openSettings();
+      ui.settings.scrollTop = top;
+    };
+    if (!PROVIDERS[cfg.aiProvider]) cfg.aiProvider = 'custom';
+    const provider = el('select', {}, ...Object.entries(PROVIDERS).map(([value, [text]]) => el('option', { value, text })));
+    provider.value = cfg.aiProvider;
+    provider.addEventListener('change', () => {
+      cfg.aiProvider = provider.value;
+      cfg.aiBase = PROVIDERS[provider.value][1];
+      cfg.aiModel = '';
+      cfgChanged();
+      reopen();
+    });
+    const keyInput = el('input', { type: 'password', spellcheck: 'false', autocomplete: 'off' });
+    keyInput.value = aiKey();
+    keyInput.addEventListener('change', () => {
+      cfg.aiKeys = { ...cfg.aiKeys, [cfg.aiProvider]: keyInput.value.trim() };
+      cfgChanged();
+      reopen();
+    });
+    const custom = cfg.aiProvider === 'custom';
+    const local = cfg.aiProvider === 'ollama';
+    const modelHint = el('small', { text: 'Loading the models…' });
+    const modelBox = el('label', { class: 'lt-field lt-wide' }, el('span', { text: 'Model' }), modelHint);
+    const seq = (openSettings.seq = (openSettings.seq || 0) + 1);
+    askModels().then((r) => {
+      if (seq !== openSettings.seq) return;
+      let input;
+      if (r.ok) {
+        const list = r.models.includes(cfg.aiModel) || !cfg.aiModel ? r.models : [cfg.aiModel, ...r.models];
+        input = el('select', {}, el('option', { value: '', text: 'Choose a model…' }), ...list.map((m) => el('option', { value: m, text: m })));
+        modelHint.textContent = 'A small, fast one is enough.';
+      } else {
+        input = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder: 'Model name' });
+        modelHint.textContent = r.error + '. You can also type the model name.';
+      }
+      input.value = cfg.aiModel;
+      input.addEventListener('change', () => {
+        cfg.aiModel = input.value.trim();
+        cfgChanged();
+      });
+      modelBox.insertBefore(input, modelHint);
+    });
+    const names = Object.values(LANGS).sort();
+    if (!names.includes(cfg.aiLang)) names.unshift(cfg.aiLang);
+    const lang = el('select', {}, ...names.map((n) => el('option', { value: n, text: n })));
+    lang.value = cfg.aiLang;
+    lang.addEventListener('change', () => {
+      cfg.aiLang = lang.value;
+      cfgChanged();
+    });
+    const testOut = el('small', {});
+    const test = el('button', {
+      class: 'lt-btn',
+      text: 'Test',
+      onclick: async () => {
+        testOut.textContent = 'Asking…';
+        const r = await askAI({ before: '', excerpt: 'what is happening out there in the world', after: '', answer: 'qué está pasando ahí fuera' });
+        testOut.textContent = r.ok ? 'It works: ' + r.score + '%. ' + r.note : r.error;
+      },
+    });
     ui.settings.replaceChildren(
       el('strong', { text: 'Settings' }),
       num('chunk', 'Chunk length (seconds)', 3, 20, 'The video stops around here, at a gap between two words.'),
@@ -633,6 +871,17 @@
         fillers,
         el('small', { text: 'Separated by commas. Shown in blue and left out of the score.' })
       ),
+      el('strong', { text: 'Meaning mode (AI)' }),
+      el('small', {
+        class: 'lt-muted',
+        text: 'Write what you understood in your own language and an AI checks the meaning. It uses your own API key: the chunk, a bit of the captions around it and your answer are sent to the provider you choose, and you pay for the usage. The key is stored in this browser only.',
+      }),
+      el('label', { class: 'lt-field' }, el('span', { text: 'Provider' }), provider),
+      ...(custom ? [str('aiBase', 'Base URL', 'Without /chat/completions. It must accept requests from browser extensions.', {}, reopen)] : []),
+      ...(local ? [] : [el('label', { class: 'lt-field lt-wide' }, el('span', { text: 'API key' }), keyInput, el('small', { text: 'The models are loaded once the key is in.' }))]),
+      modelBox,
+      el('label', { class: 'lt-field' }, el('span', { text: 'Your language' }), lang, el('small', { text: 'The language you answer in and the AI explains in.' })),
+      el('div', { class: 'lt-field' }, test, testOut),
       el(
         'div',
         { class: 'lt-row' },
@@ -640,7 +889,7 @@
           class: 'lt-btn',
           text: 'Reset to defaults',
           onclick: () => {
-            Object.assign(cfg, DEFAULTS);
+            for (const k in DEFAULTS) if (!AI_KEYS.includes(k)) cfg[k] = DEFAULTS[k];
             cfgChanged();
             openSettings();
           },
@@ -666,6 +915,17 @@
       onclick: () => capState === 'none' && capWhy !== 'no track' && requestCaptions(),
     });
     u.segLabel = el('span', { class: 'lt-seg' });
+    const setKind = (kind) => {
+      if (S.mode !== 'listen') return flash('Finish this chunk first');
+      cfg.kind = kind;
+      cfgChanged();
+      if (kind === 'meaning' && !aiReady()) {
+        openSettings();
+        flash('Set up the AI first');
+      }
+    };
+    u.kindD = el('button', { class: 'lt-link', text: 'Dictation', title: 'Type what you hear, word by word', onclick: () => setKind('dictation') });
+    u.kindM = el('button', { class: 'lt-link', text: 'Meaning', title: 'Write what it means in your language, checked by AI', onclick: () => setKind('meaning') });
     u.resume = el('button', {
       class: 'lt-link',
       hidden: '',
@@ -737,7 +997,7 @@
       el(
         'div',
         { class: 'lt-current' },
-        el('div', { class: 'lt-row' }, u.segLabel, u.resume),
+        el('div', { class: 'lt-row' }, u.segLabel, u.resume, el('span', { class: 'lt-kind' }, u.kindD, u.kindM)),
         u.checkBox,
         u.input,
         el(
@@ -866,7 +1126,7 @@
     .get('settings')
     .catch(() => null)
     .then((d) => {
-      for (const k in DEFAULTS) if (d && typeof d[k] === typeof DEFAULTS[k]) cfg[k] = d[k];
+      for (const k in DEFAULTS) if (d && d[k] != null && typeof d[k] === typeof DEFAULTS[k]) cfg[k] = d[k];
       applyCfg();
       if (!open) return;
       S.shown = cfg.shown;

@@ -1,5 +1,5 @@
 html {
-  --lt-w: 440px;
+  --lt-w: 500px;
 }
 html.lt-open ytd-app {
   margin-right: var(--lt-w) !important;
@@ -317,4 +317,43 @@ html[dark] #lt-root {
 }
 #lt-root .lt-field textarea + small {
   order: 2;
+}
+#lt-root .lt-kind {
+  margin-left: auto;
+  white-space: nowrap;
+}
+#lt-root .lt-note {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+#lt-root .lt-note.lt-error {
+  color: #e0245e;
+}
+#lt-root .lt-mine {
+  margin-top: 2px;
+  color: #3ea6ff;
+  font-style: italic;
+}
+#lt-root .lt-field.lt-wide input,
+#lt-root .lt-field.lt-wide select {
+  flex-basis: 100%;
+  min-width: 0;
+  order: 1;
+}
+#lt-root .lt-field.lt-wide small {
+  order: 2;
+}
+#lt-root .lt-field input[type='text'],
+#lt-root .lt-field input[type='password'],
+#lt-root .lt-field select {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+#lt-root .lt-settings > small {
+  font-size: 12px;
 }

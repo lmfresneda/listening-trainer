@@ -117,10 +117,16 @@
     g.addColorStop(1, '#3ec8ff');
     ctx.fillStyle = g;
     ctx.font = '800 190px ' + FONT;
-    ctx.fillText(s.accuracy + '%', P - 6, 790);
+    const dictation = s.accuracy != null;
+    ctx.fillText((dictation ? s.accuracy : s.meaning) + '%', P - 6, 790);
     ctx.fillStyle = MUTED;
     ctx.font = '500 30px ' + FONT;
-    ctx.fillText('accuracy typing what I heard', P, 838);
+    ctx.fillText(dictation ? 'accuracy typing what I heard' : 'of the meaning understood', P, 838);
+    if (dictation && s.meaning != null) {
+      ctx.fillStyle = '#fff';
+      ctx.font = '600 26px ' + FONT;
+      ctx.fillText('+ ' + s.meaning + '% of the meaning in ' + s.meaningLines + (s.meaningLines === 1 ? ' chunk' : ' chunks'), P, 874);
+    }
 
     const tiles = [
       [String(s.lines), s.lines === 1 ? 'chunk' : 'chunks'],
