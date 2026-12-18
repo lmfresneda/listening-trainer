@@ -49,9 +49,13 @@
     while (i < words.length && words[i].t < t) i++;
     return i;
   };
-  const CHUNK = 7;
+  const DEFAULTS = { chunk: 5, step: 2, shown: 8, autoplay: false, repeats: true, contractions: true, fillers: globalThis.LT.fillers.join(', ') };
+  const cfg = { ...DEFAULTS };
+  const applyCfg = () =>
+    globalThis.LT.configure({ fillers: cfg.fillers.split(/[\s,]+/), repeats: cfg.repeats, contractions: cfg.contractions });
   function capFor(start) {
-    const key = start + ':' + words.length;
+    const CHUNK = cfg.chunk;
+    const key = start + ':' + words.length + ':' + CHUNK;
     if (S.capKey === key) return S.capAt;
     let cap = start + CHUNK;
     let best = null;
@@ -254,8 +258,8 @@
     renderMode();
     renderList();
     refreshShare();
-    v.pause();
     v.currentTime = to;
+    cfg.autoplay ? v.play() : v.pause();
   }
 
   function backToEdit() {
@@ -370,7 +374,7 @@
         ? 'Enter saves · Esc back to editing · Tab replays the chunk'
         : m === 'review'
           ? 'Esc stops the review'
-          : 'Enter checks · Tab play/pause · Shift+Tab replays the chunk · Ctrl+J / Ctrl+L ∓2 s';
+          : 'Enter checks · Tab play/pause · Shift+Tab replays the chunk · Ctrl+J / Ctrl+L ∓' + cfg.step + ' s';
     ui.reviewBtn.textContent = m === 'review' ? '■ Stop' : '▶ Review';
     ui.input.focus();
   }
@@ -387,7 +391,7 @@
           class: 'lt-link lt-more',
           text: 'Show earlier chunks (' + hidden + ' hidden)',
           onclick: () => {
-            S.shown += 8;
+            S.shown += cfg.shown;
             renderList(true);
           },
         })
@@ -573,6 +577,80 @@
     renderStatus();
   }
 
+  function renderStep() {
+    ui.back.textContent = '−' + cfg.step + ' s';
+    ui.back.title = 'Back ' + cfg.step + ' s (Ctrl+J)';
+    ui.fwd.textContent = '+' + cfg.step + ' s';
+    ui.fwd.title = 'Forward ' + cfg.step + ' s (Ctrl+L)';
+  }
+
+  function cfgChanged() {
+    applyCfg();
+    store.set('settings', cfg).catch(() => {});
+    S.shown = cfg.shown;
+    renderStep();
+    renderMode();
+    renderList();
+  }
+
+  function openSettings() {
+    const num = (key, label, min, max, hint) => {
+      const input = el('input', { type: 'number', min, max, step: 1, value: cfg[key] });
+      input.addEventListener('change', () => {
+        cfg[key] = Math.min(max, Math.max(min, Math.round(Number(input.value)) || DEFAULTS[key]));
+        input.value = cfg[key];
+        cfgChanged();
+      });
+      return el('label', { class: 'lt-field' }, el('span', { text: label }), input, el('small', { text: hint }));
+    };
+    const bool = (key, label, hint) => {
+      const input = el('input', { type: 'checkbox' });
+      input.checked = cfg[key];
+      input.addEventListener('change', () => {
+        cfg[key] = input.checked;
+        cfgChanged();
+      });
+      return el('label', { class: 'lt-field lt-toggle' }, input, el('span', { text: label }), el('small', { text: hint }));
+    };
+    const fillers = el('textarea', { rows: 3, spellcheck: 'false' });
+    fillers.value = cfg.fillers;
+    fillers.addEventListener('change', () => {
+      cfg.fillers = fillers.value.trim();
+      cfgChanged();
+    });
+    ui.settings.replaceChildren(
+      el('strong', { text: 'Settings' }),
+      num('chunk', 'Chunk length (seconds)', 3, 20, 'The video stops around here, at a gap between two words.'),
+      num('step', 'Skip step (seconds)', 1, 15, 'For the back and forward buttons and Ctrl+J / Ctrl+L.'),
+      num('shown', 'Chunks shown in the list', 3, 50, 'Older ones stay behind "Show earlier chunks".'),
+      bool('autoplay', 'Keep playing after saving', 'Start the next chunk right after you save a line.'),
+      bool('repeats', 'Ignore repeated words', '"we we are", "I think I think": shown in blue, not counted.'),
+      bool('contractions', 'Accept contractions and informal forms', "we're = we are, wanna = want to, gonna = going to."),
+      el(
+        'label',
+        { class: 'lt-field' },
+        el('span', { text: 'Filler words' }),
+        fillers,
+        el('small', { text: 'Separated by commas. Shown in blue and left out of the score.' })
+      ),
+      el(
+        'div',
+        { class: 'lt-row' },
+        el('button', {
+          class: 'lt-btn',
+          text: 'Reset to defaults',
+          onclick: () => {
+            Object.assign(cfg, DEFAULTS);
+            cfgChanged();
+            openSettings();
+          },
+        }),
+        el('button', { class: 'lt-btn lt-primary', text: 'Done', onclick: () => (ui.settings.hidden = true) })
+      )
+    );
+    ui.settings.hidden = false;
+  }
+
   let flashTimer = null;
   function flash(msg) {
     ui.status.textContent = msg;
@@ -639,6 +717,9 @@
     });
     const shareBtn = el('button', { class: 'lt-link', text: 'Share', title: 'Session summary as an image', onclick: openShare });
     u.share = el('div', { class: 'lt-share', hidden: '' });
+    u.settings = el('div', { class: 'lt-share lt-settings', hidden: '' });
+    u.back = el('button', { class: 'lt-btn', onclick: () => nudge(-cfg.step) });
+    u.fwd = el('button', { class: 'lt-btn', onclick: () => nudge(cfg.step) });
     const details = el('details', { class: 'lt-others' }, el('summary', { text: 'Other videos' }), u.others);
     details.addEventListener('toggle', () => details.open && renderOthers());
 
@@ -650,6 +731,7 @@
         { class: 'lt-head' },
         el('strong', { text: 'Listening' }),
         u.status,
+        el('button', { class: 'lt-del lt-close lt-gear', text: '⚙', title: 'Settings', onclick: openSettings }),
         el('button', { class: 'lt-del lt-close', text: '×', title: 'Close', onclick: closePanel })
       ),
       el(
@@ -661,9 +743,9 @@
         el(
           'div',
           { class: 'lt-row' },
-          el('button', { class: 'lt-btn', text: '−2 s', title: 'Back 2 s (Ctrl+J)', onclick: () => nudge(-2) }),
+          u.back,
           u.playBtn,
-          el('button', { class: 'lt-btn', text: '+2 s', title: 'Forward 2 s (Ctrl+L)', onclick: () => nudge(2) }),
+          u.fwd,
           el('button', { class: 'lt-btn', text: '↺ Chunk', title: 'Replay the chunk (Shift+Tab)', onclick: replaySeg }),
           u.mainBtn
         ),
@@ -672,11 +754,16 @@
       el('div', { class: 'lt-row lt-listhead' }, u.count, diffToggle, copyBtn, shareBtn, u.reviewBtn),
       u.list,
       details,
-      u.share
+      u.share,
+      u.settings
     );
 
     u.root.addEventListener('keydown', (e) => {
       e.stopPropagation();
+      if (!u.settings.hidden) {
+        if (e.key === 'Escape') u.settings.hidden = true;
+        return;
+      }
       if (e.key === 'Escape' && !u.share.hidden) {
         e.preventDefault();
         u.share.hidden = true;
@@ -694,8 +781,8 @@
       let hit = true;
       if (e.key === 'Tab') e.shiftKey ? replaySeg() : togglePlay();
       else if (ctrl && e.code === 'KeyK') togglePlay();
-      else if (ctrl && e.code === 'KeyJ') nudge(-2);
-      else if (ctrl && e.code === 'KeyL') nudge(2);
+      else if (ctrl && e.code === 'KeyJ') nudge(-cfg.step);
+      else if (ctrl && e.code === 'KeyL') nudge(cfg.step);
       else if (e.key === 'Enter' && !e.shiftKey) {
         if (S.mode === 'listen') check();
         else if (S.mode === 'check') accept();
@@ -710,7 +797,7 @@
     });
     for (const type of ['keyup', 'keypress']) u.root.addEventListener(type, (e) => e.stopPropagation());
     u.root.addEventListener('click', (e) => {
-      if (e.target.closest('button') && !e.target.closest('.lt-list')) u.input.focus();
+      if (e.target.closest('button') && !e.target.closest('.lt-list, .lt-settings') && u.settings.hidden) u.input.focus();
     });
     return u;
   }
@@ -720,13 +807,14 @@
     open = true;
     if (!ui) {
       ui = buildUI();
+      renderStep();
       html.append(ui.root);
     }
     ui.root.hidden = false;
     html.classList.add('lt-open');
     window.dispatchEvent(new Event('resize'));
     resetSeg();
-    S.shown = 8;
+    S.shown = cfg.shown;
     setBlind(true);
     requestCaptions();
     renderMode();
@@ -752,7 +840,7 @@
     words = [];
     capState = 'idle';
     data = { segments: [] };
-    S.shown = 8;
+    S.shown = cfg.shown;
     resetSeg();
     if (!id) return closePanel();
     store
@@ -774,6 +862,18 @@
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg && msg.cmd === 'toggle') open ? closePanel() : openPanel();
   });
+  store
+    .get('settings')
+    .catch(() => null)
+    .then((d) => {
+      for (const k in DEFAULTS) if (d && typeof d[k] === typeof DEFAULTS[k]) cfg[k] = d[k];
+      applyCfg();
+      if (!open) return;
+      S.shown = cfg.shown;
+      renderStep();
+      renderMode();
+      renderList();
+    });
   document.addEventListener('yt-navigate-finish', onNavigate);
   onNavigate();
 })();

@@ -278,3 +278,43 @@ html[dark] #lt-root {
   display: block;
   margin: 0 auto 6px;
 }
+#lt-root .lt-del.lt-gear {
+  font-size: 17px;
+}
+#lt-root .lt-gear + .lt-close {
+  margin-left: 0;
+}
+#lt-root .lt-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+#lt-root .lt-field span {
+  flex: 1;
+}
+#lt-root .lt-field small {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 12px;
+}
+#lt-root .lt-field input[type='number'] {
+  width: 64px;
+}
+#lt-root .lt-field input[type='number'],
+#lt-root .lt-field textarea {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+#lt-root .lt-field textarea {
+  flex-basis: 100%;
+  order: 1;
+  resize: vertical;
+}
+#lt-root .lt-field textarea + small {
+  order: 2;
+}

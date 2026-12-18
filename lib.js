@@ -33,7 +33,15 @@
 
   const WILD = { "'s": ['is', 'has', 'us'], "'d": ['would', 'had', 'did'] };
   const same = (a, b) => a === b || !!WILD[a]?.includes(b) || !!WILD[b]?.includes(a);
-  const FILLERS = new Set(['uh', 'uhh', 'um', 'umm', 'uhm', 'er', 'erm', 'ah', 'ahh', 'eh', 'hm', 'hmm', 'mm', 'mmm', 'mhm', 'huh', 'uhhuh']);
+  const DEFAULT_FILLERS = ['uh', 'uhh', 'um', 'umm', 'uhm', 'er', 'erm', 'ah', 'ahh', 'eh', 'hm', 'hmm', 'mm', 'mmm', 'mhm', 'huh', 'uhhuh'];
+  let FILLERS = new Set(DEFAULT_FILLERS);
+  let REPEATS = true;
+  let CONTRACTIONS = true;
+  function configure(o = {}) {
+    if (o.fillers) FILLERS = new Set(o.fillers.map(norm).filter(Boolean));
+    if ('repeats' in o) REPEATS = !!o.repeats;
+    if ('contractions' in o) CONTRACTIONS = !!o.contractions;
+  }
   const filler = (n) => FILLERS.has(n);
   const gap = (tok) => (tok.opt ? 0.1 : 1);
   const subCost = (a, b) => {
@@ -44,7 +52,7 @@
   // Optional tokens: fillers and immediate repeats of 1 to 3 words ("we we", "I think I think").
   function mark(toks) {
     const out = toks.map((t) => ({ ...t, opt: filler(t.n) }));
-    for (let len = 1; len <= 3; len++) {
+    for (let len = 1; REPEATS && len <= 3; len++) {
       for (let i = 0; i + 2 * len <= out.length; i++) {
         let rep = true;
         for (let k = 0; k < len && rep; k++) rep = out[i + k].n === out[i + len + k].n;
@@ -73,7 +81,7 @@
     return m ? [m[1], TAIL[m[2]]] : null;
   };
   const expand = (toks) =>
-    toks.flatMap((t) => {
+    !CONTRACTIONS ? toks : toks.flatMap((t) => {
       const parts = split(t.n);
       return parts ? parts.map((n, i) => ({ raw: i ? '' : t.raw, n })) : [t];
     });
@@ -159,7 +167,7 @@
     return { words: out, precise };
   }
 
-  const api = { norm, tokenize, align, buildWords };
+  const api = { norm, tokenize, align, buildWords, configure, fillers: DEFAULT_FILLERS };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.LT = api;
 })();

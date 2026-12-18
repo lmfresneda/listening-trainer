@@ -7,11 +7,13 @@ It works in Chrome, Brave and other Chromium browsers. It has no backend, no acc
 ## How it works
 
 1. Open a YouTube video and click the extension icon. A panel opens next to the video and the captions are hidden.
-2. Play the video. It stops by itself after about 7 seconds, at a gap between two words.
+2. Play the video. It stops by itself after about 5 seconds, at a gap between two words.
 3. Type what you heard and press Enter. The extension compares your text with the captions for that chunk: wrong words are struck through, missing words are highlighted, and near misses (typos) are highlighted in amber. The chunk is replayed with captions visible.
 4. Press Enter again to save the line. Saved lines show their accuracy and can be switched between the corrected view and the clean text.
 5. Click "Review" to replay everything you have worked on, with the current line highlighted.
 6. Click "Share" to get a summary card as an image, ready to download or copy. Switch between "Last session" (the last day you worked on the video) and "Whole video" (everything you saved for it).
+
+The gear icon opens the settings: chunk length, skip step, how many chunks the list shows, whether to keep playing after saving, and what the score forgives (repeated words, contractions and your own list of filler words).
 
 Sessions are saved per video in the browser, so you can come back to a video and continue where you left off.
 
