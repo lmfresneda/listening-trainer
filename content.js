@@ -253,6 +253,7 @@
     setBlind(true);
     renderMode();
     renderList();
+    refreshShare();
     v.pause();
     v.currentTime = to;
   }
@@ -435,6 +436,7 @@
               save();
               if (S.mode === 'review') stopReview();
               renderList();
+              refreshShare();
             },
           })
         )
@@ -475,11 +477,15 @@
     }
   }
 
-  function sessionStats() {
+  function sessionStats(all) {
     const day = (t) => new Date(t || 0).toDateString();
+    const short = (t, year) =>
+      new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(year && { year: 'numeric' }) });
     const last = Math.max(...data.segments.map((s) => s.at || 0));
-    const mine = data.segments.filter((s) => !s.unchecked && day(s.at) === day(last));
+    const mine = data.segments.filter((s) => !s.unchecked && (all || day(s.at) === day(last)));
     if (!mine.length) return null;
+    const first = Math.min(...mine.map((s) => s.at || last));
+    const date = day(first) === day(last) ? short(last, true) : short(first) + ' to ' + short(last, true);
     const missed = new Map();
     let sum = 0;
     let words = 0;
@@ -501,7 +507,7 @@
       videoId,
       title: document.title.replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, ''),
       channel: document.querySelector('ytd-watch-metadata ytd-channel-name a')?.textContent.trim() || '',
-      date: new Date(last).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+      date,
       accuracy: Math.round((sum / mine.length) * 100),
       lines: mine.length,
       words,
@@ -515,17 +521,37 @@
   }
 
   let shareUrl = null;
-  async function openShare() {
-    const stats = sessionStats();
-    if (!stats) return flash('Nothing checked yet to share');
-    flash('Building the card…');
+  let shareSeq = 0;
+  let shareAll = false;
+  function refreshShare() {
+    if (!ui.share.hidden) openShare(true);
+  }
+  async function openShare(quiet) {
+    const seq = ++shareSeq;
+    const stats = sessionStats(shareAll);
+    if (!stats) {
+      ui.share.hidden = true;
+      return quiet === true ? undefined : flash('Nothing checked yet to share');
+    }
+    if (quiet !== true) flash('Building the card…');
     const canvas = await globalThis.LTShare.card(stats);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (seq !== shareSeq) return;
     if (shareUrl) URL.revokeObjectURL(shareUrl);
     shareUrl = URL.createObjectURL(blob);
-    const name = 'listening-trainer-' + new Date().toISOString().slice(0, 10) + '.png';
+    const name = 'listening-trainer-' + (shareAll ? 'total-' : '') + new Date().toISOString().slice(0, 10) + '.png';
     const close = () => (ui.share.hidden = true);
+    const scope = (all, text) =>
+      el('button', {
+        class: 'lt-link' + (shareAll === all ? ' lt-on' : ''),
+        text,
+        onclick: () => {
+          shareAll = all;
+          openShare(true);
+        },
+      });
     ui.share.replaceChildren(
+      el('div', { class: 'lt-row' }, scope(false, 'Last session'), scope(true, 'Whole video')),
       el('img', { class: 'lt-card', src: shareUrl, alt: 'Session summary' }),
       el(
         'div',
@@ -740,6 +766,7 @@
           requestCaptions();
           renderMode();
           renderList();
+          refreshShare();
         }
       });
   }
